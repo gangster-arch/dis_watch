@@ -1,0 +1,15 @@
+{
+  "name": "district-sale-watcher",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Watches District event sales and sends Telegram alerts",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js",
+    "check": "node index.js --check",
+    "demo": "node index.js --demo"
+  },
+  "engines": {
+    "node": ">=20.12"
+  }
+}
