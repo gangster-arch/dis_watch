@@ -336,9 +336,10 @@ function saleMessage(kind, ctx) {
   const live = kind === "live";
   return {
     text: lines.join("\n"),
-    reply_markup: button(live ? "🎟  Book now" : "🔗  Open event page", eventUrl(slug)),
+    reply_markup: button(live ? "🎟  Book now" : "🎟  Open buy page", eventUrl(slug)),
     preview: live || immediate ? null : eventUrl(slug),
     urgent: live || immediate,
+    saleAlert: live || sale.status === "coming_soon",
   };
 }
 
@@ -454,17 +455,19 @@ function createTelegram({ token, chatId, apiBase, request, log, sleep, now, dryR
   };
 
   const body = (msg, plain) => {
+    const withLink = showLinks === "all" || (showLinks === "sales" && Boolean(msg.saleAlert));
     const out = { chat_id: chatId, disable_notification: Boolean(msg.silent) };
     if (plain) {
       out.text = plainText(msg.text);
+      if (withLink && msg.reply_markup) out.reply_markup = msg.reply_markup;
       return out;
     }
     out.text = msg.text;
     out.parse_mode = "HTML";
-    out.link_preview_options = showLinks && msg.preview
+    out.link_preview_options = withLink && msg.preview
       ? { url: msg.preview, prefer_large_media: true, show_above_text: true }
       : { is_disabled: true };
-    if (showLinks && msg.reply_markup) out.reply_markup = msg.reply_markup;
+    if (withLink && msg.reply_markup) out.reply_markup = msg.reply_markup;
     return out;
   };
 
@@ -1118,7 +1121,8 @@ const DEFAULTS = {
     "muthoot-fincorp-series-1st-odi--india-vs-zimbabwe--kolkata",
     "muthoot-fincorp-series-2nd-t20i--india-vs-sri-lanka--cuttack",
   ],
-  showLinks: false, // true adds the "Book now" / "Open event page" buttons and page previews
+  // Where the buy-page link appears: "sales" = coming soon and live alerts only, "all", or "none"
+  showLinks: "sales",
   findMatches: [
     { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "2nd", format: "ODI", venue: "Hyderabad/Uppal" },
     { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "3rd", format: "ODI", venue: "Mumbai/Wankhede" },
