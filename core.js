@@ -1099,10 +1099,10 @@ function sampleMessages(now) {
 }
 
 const DEFAULTS = {
-  watchSlugs: ["muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune"],
+  watchSlugs: ["muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune","muthoot-fincorp-series-1st-odi--india-vs-zimbabwe--kolkata","muthoot-fincorp-series-2nd-t20i--india-vs-sri-lanka--cuttack"],
   findMatches: [
-    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "2nd", format: "ODI", venue: "Hyderabad/Uppal" },
-    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "3rd", format: "ODI", venue: "Mumbai/Wankhede" },
+    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "2nd", format: "ODI", venue: "Hyderabad" },
+    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "3rd", format: "ODI", venue: "Mumbai" },
   ],
   saleTitles: ["*"], // every sale title; or for example ["Additional Sale", "General Sale"]
   ignoreStatuses: ["sold_out", "ended", "expired", "closed", "completed", "past", "over"],
