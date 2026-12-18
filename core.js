@@ -34,6 +34,13 @@ function formatIST(ms) {
   return `${p.weekday}, ${p.day} ${p.month} ${p.year} · ${p.hour}:${p.minute} ${p.dayPeriod} IST`;
 }
 
+/** "Thu, 17 Dec · 2:40 PM IST"; the year only shows when it is not this year. */
+function formatISTShort(ms, now) {
+  const p = istParts(ms);
+  const year = p.year === istParts(now).year ? "" : ` ${p.year}`;
+  return `${p.weekday}, ${p.day} ${p.month}${year} · ${p.hour}:${p.minute} ${p.dayPeriod} IST`;
+}
+
 function formatISTClock(ms) {
   const p = istParts(ms);
   return `${p.hour}:${p.minute}:${p.second} ${p.dayPeriod} IST`;
@@ -87,17 +94,32 @@ function cleanSlug(input) {
     .replace(/-buy-tickets$/i, "");
 }
 
-/** Readable name for a page whose title is not known yet, so a slug never shows in a message. */
-function displayName(name, slug) {
-  if (name) return name;
-  return String(slug)
-    .split(/-+/)
-    .map((w) => {
-      if (/^(odi|t20i?)$/.test(w)) return w.toUpperCase();
-      if (w === "vs" || /^\d/.test(w)) return w;
-      return w.charAt(0).toUpperCase() + w.slice(1);
-    })
-    .join(" ");
+/**
+ * Short match name for messages, from the page title or, before that is known, from the slug:
+ * "Muthoot Fincorp Series 3rd T20I : India vs Sri Lanka | Pune" -> "3rd T20I · India vs Sri Lanka · Pune"
+ */
+function shortName(name, slug) {
+  let t = name;
+  if (!t) {
+    t = String(slug)
+      .split("--")
+      .map((part) =>
+        part
+          .split("-")
+          .filter(Boolean)
+          .map((w) => {
+            if (/^(odi|t20i?)$/.test(w)) return w.toUpperCase();
+            return w === "vs" || /^\d/.test(w) ? w : w.charAt(0).toUpperCase() + w.slice(1);
+          })
+          .join(" "),
+      )
+      .join(" | ");
+  }
+  t = t.replace(/\s*[:|]\s*/g, " · ").trim();
+  const at = t.search(/\b\d+(?:st|nd|rd|th)\s+(?:ODI|T20I?|Test)\b/i);
+  if (at > 0 && / vs /i.test(t.slice(at))) t = t.slice(at);
+  t = t.replace(/^(\S+\s+(?:ODI|T20I?|Test))\s+(?=[A-Za-z])/i, "$1 · ");
+  return t.length > 80 ? `${t.slice(0, 79)}…` : t;
 }
 
 const eventUrl = (slug) => `https://www.district.in/events/${slug}-buy-tickets`;
@@ -185,7 +207,10 @@ const ORDINAL = /\b(\d+)(?:st|nd|rd|th)\b/i;
  *   muthoot-fincorp-series-1st-odi-india-vs-sri-lanka-vizag
  *   muthoot-fincorp-series-2nd-odi--india-vs-sri-lanka--bengaluru
  *   muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune
- * Those shapes go first ("hot"); the remaining spellings follow ("cold").
+ *   muthoot-fincorp-series-1st-odi--india-vs-zimbabwe--kolkata
+ *   muthoot-fincorp-series-2nd-t20i--india-vs-sri-lanka--cuttack
+ * The two exact shapes seen above ("prime") are retried most, close variants ("hot")
+ * come next, and the remaining spellings ("cold") follow.
  */
 function buildCandidates(m, coldLimit) {
   const seriesSlug = slugify(m.series);
@@ -221,6 +246,10 @@ function buildCandidates(m, coldLimit) {
   };
 
   const mf = [match, format].filter(Boolean).join("-");
+  const usual = [seriesSlug, mf, teams[0], venues[0]].filter(Boolean);
+  add(hot, usual, ((1 << (usual.length - 1)) - 1) & ~1);
+  add(hot, usual, 0);
+  const prime = [...hot];
   for (const blocks of [
     [seriesSlug, mf, teams[0], venues[0]].filter(Boolean),
     [seriesSlug, teams[0], mf, venues[0]].filter(Boolean),
@@ -249,7 +278,7 @@ function buildCandidates(m, coldLimit) {
       }
     }
   }
-  return { hot, cold: cold.slice(0, coldLimit) };
+  return { prime, hot, cold: cold.slice(0, coldLimit) };
 }
 
 /** Rejects cafe screenings and other matches that happen to answer to a guessed link. */
@@ -287,153 +316,94 @@ const statusView = (s) =>
  * start_utc_timestamp cases: 0 or missing = not announced, in the future,
  * a few minutes away, or already reached.
  */
-function saleTimeLine(sale, now) {
-  if (sale.status === "live") {
-    if (!sale.start) return "🗓 Open now";
-    return sale.start > now ? `🗓 Open now, listed time ${formatIST(sale.start)}` : `🗓 Opened ${formatIST(sale.start)}`;
-  }
-  if (!sale.start) return "🗓 Date and time not announced yet";
-  if (sale.start > now) {
-    return `🗓 <b>${formatIST(sale.start)}</b>\n⏳ Opens in ${formatDuration(sale.start - now)}`;
-  }
-  return sale.status === "coming_soon"
-    ? `🗓 <b>${formatIST(sale.start)}</b>\n⏳ Time reached, District still shows "coming soon"`
-    : `🗓 Opened ${formatIST(sale.start)}`;
+function saleTime(sale, now, countdown) {
+  if (sale.status === "live") return sale.start && sale.start <= now ? `Opened ${formatISTShort(sale.start, now)}` : "Open now";
+  if (!sale.start) return "Date not announced yet";
+  const when = `<b>${formatISTShort(sale.start, now)}</b>`;
+  return countdown && sale.start > now ? `${when} (in ${formatDuration(sale.start - now)})` : when;
 }
 
 const button = (text, url) => ({ inline_keyboard: [[{ text, url }]] });
 
 function saleMessage(kind, ctx) {
-  const { slug, name, venue, sale, previous, now, soonMs = 0 } = ctx;
+  const { slug, name, sale, previous, now, soonMs = 0 } = ctx;
+  const live = sale.status === "live";
   const left = sale.status === "coming_soon" && sale.start ? sale.start - now : Infinity;
   const immediate = left <= soonMs;
-  const heads = {
-    live: "🟢 <b>SALE IS LIVE, BOOK NOW</b>",
-    coming_soon: "🟡 <b>SALE COMING SOON</b>",
-    time_set: "⏰ <b>SALE TIME ANNOUNCED</b>",
-    time_changed: "⏰ <b>SALE TIME CHANGED</b>",
-    time_removed: "⏰ <b>SALE TIME WITHDRAWN</b>",
-    status_changed: "🔄 <b>SALE STATUS CHANGED</b>",
-  };
-  const head = !immediate
-    ? heads[kind]
-    : left > 0
-      ? `🚨 <b>SALE OPENS IN ${formatDuration(left).toUpperCase()}</b>`
-      : "🚨 <b>SALE TIME REACHED, OPEN THE PAGE NOW</b>";
 
-  const card = [`🎟 <b>${escapeHtml(sale.title)}</b>`, saleTimeLine(sale, now)];
-  if (venue) card.push(`📍 ${escapeHtml(venue)}`);
+  let head;
+  if (immediate) head = left > 0 ? `🚨 <b>Opens in ${formatDuration(left)}</b>` : "🚨 <b>Sale time reached, open it now</b>";
+  else if (kind === "live") head = previous && previous.status === "sold_out" ? "🟢 <b>LIVE AGAIN</b>" : "🟢 <b>LIVE NOW</b>";
+  else if (kind === "time_set") head = "⏰ <b>Sale time announced</b>";
+  else if (kind === "time_changed") head = "⏰ <b>Sale time changed</b>";
+  else if (kind === "time_removed") head = "⏰ <b>Sale time withdrawn</b>";
+  else if (kind === "status_changed") head = `🔄 <b>${escapeHtml(statusView(previous.status).label)} → ${escapeHtml(statusView(sale.status).label)}</b>`;
+  else head = "🟡 <b>Coming soon</b>";
 
-  const lines = [head, "", `<b>${escapeHtml(displayName(name, slug))}</b>`, `<blockquote>${card.join("\n")}</blockquote>`];
-  if (previous && previous.status !== sale.status) {
-    const from = statusView(previous.status);
-    const to = statusView(sale.status);
-    lines.push(`${from.icon} ${escapeHtml(from.label)}  →  ${to.icon} <b>${escapeHtml(to.label)}</b>`);
-  }
-  if (kind === "time_changed" || kind === "time_removed") lines.push(`Earlier time: <s>${formatIST(previous.start)}</s>`);
-  lines.push(`<i>Checked at ${formatISTClock(now)}</i>`);
-
-  const live = kind === "live";
+  const lines = [
+    `${head} · ${escapeHtml(sale.title)}`,
+    `<b>${escapeHtml(shortName(name, slug))}</b>`,
+    `🗓 ${saleTime(sale, now, !immediate)}`,
+  ];
+  if (kind === "time_changed" || kind === "time_removed") lines.push(`Earlier: <s>${formatISTShort(previous.start, now)}</s>`);
   return {
     text: lines.join("\n"),
-    reply_markup: button(live ? "🎟  Book now" : "🎟  Open buy page", eventUrl(slug)),
-    preview: live || immediate ? null : eventUrl(slug),
+    reply_markup: button(live ? "🎟  Book now" : "🎟  Buy page", eventUrl(slug)),
     urgent: live || immediate,
     saleAlert: live || sale.status === "coming_soon",
   };
 }
 
 function linkFoundMessage(ctx) {
-  const { slug, name, venue, label, saleCount, everySec, now } = ctx;
-  const card = [];
-  if (label) card.push(`🏏 ${escapeHtml(label)}`);
-  if (venue) card.push(`📍 ${escapeHtml(venue)}`);
-  card.push(saleCount ? "🎟 Sale details follow in the next message" : "🎟 No open or upcoming sale listed yet");
-  return {
-    text: [
-      "🎯 <b>MATCH LINK FOUND</b>",
-      "",
-      `<b>${escapeHtml(displayName(name, slug))}</b>`,
-      `<blockquote>${card.join("\n")}</blockquote>`,
-      `<i>Found at ${formatISTClock(now)}. Now checking it every ${everySec}s.</i>`,
-    ].join("\n"),
-    reply_markup: button("🔗  Open event page", eventUrl(slug)),
-    preview: eventUrl(slug),
-    urgent: true,
-  };
+  const { slug, name, saleCount } = ctx;
+  const lines = ["🎯 <b>Page is up</b>", `<b>${escapeHtml(shortName(name, slug))}</b>`];
+  if (!saleCount) lines.push("No sale listed yet");
+  return { text: lines.join("\n"), reply_markup: button("🔗  Event page", eventUrl(slug)), urgent: true };
 }
 
 function hourlyEventMessage(ctx) {
-  const { slug, name, exists, sales, checks, ok, lastOkAt, now } = ctx;
-  const lines = ["🕐 <b>HOURLY STATUS</b>", "", `<b>${escapeHtml(displayName(name, slug))}</b>`];
-  if (!exists) {
-    lines.push("<blockquote>⚪️ Page is not up on District yet</blockquote>");
-  } else if (!sales.length) {
-    lines.push("<blockquote>⚪️ No open or upcoming sale right now</blockquote>");
-  } else {
-    for (const s of sales) {
-      const v = statusView(s.status);
-      lines.push(
-        `<blockquote>${v.icon} <b>${escapeHtml(s.title)}</b> · ${escapeHtml(v.label)}\n${saleTimeLine(s, now)}</blockquote>`,
-      );
-    }
+  const { slug, name, exists, sales, checks, ok, now } = ctx;
+  const lines = [`🕐 <b>${escapeHtml(shortName(name, slug))}</b>`];
+  if (!exists) lines.push("⚪️ Page not up yet");
+  else if (!sales.length) lines.push("⚪️ No open or upcoming sale");
+  for (const s of exists ? sales : []) {
+    const v = statusView(s.status);
+    lines.push(`${v.icon} ${escapeHtml(s.title)} · ${saleTime(s, now, true)}`);
   }
-  lines.push(
-    `<i>${ok} of ${checks} checks answered this hour${lastOkAt ? `, last at ${formatISTClock(lastOkAt)}` : ""}</i>`,
-  );
+  if (ok < checks * 0.9) lines.push(`⚠️ Only ${ok} of ${checks} checks answered`);
   return {
     text: lines.join("\n"),
-    reply_markup: exists ? button("🔗  Open event page", eventUrl(slug)) : undefined,
+    reply_markup: exists ? button("🔗  Event page", eventUrl(slug)) : undefined,
     silent: true,
   };
 }
 
 function hourlySearchMessage(ctx) {
-  const { label, probes, rounds } = ctx;
   return {
-    text: [
-      "🕐 <b>HOURLY STATUS</b>",
-      "",
-      `<b>${escapeHtml(label)}</b>`,
-      "<blockquote>🔎 Link not up yet, still searching</blockquote>",
-      `<i>${probes} links tried this hour, likeliest ones checked ${rounds} ${rounds === 1 ? "time" : "times"}</i>`,
-    ].join("\n"),
+    text: `🕐 <b>${escapeHtml(ctx.label)}</b>\n🔎 Link not up yet · ${ctx.probes.toLocaleString("en-IN")} tries this hour`,
     silent: true,
   };
 }
 
 function startedMessage(ctx) {
-  const { watching, searching, everySec, hourlyMin } = ctx;
-  const lines = ["🚀 <b>SALE WATCHER STARTED</b>", ""];
-  if (watching.length) {
-    lines.push(`<b>Checking every ${everySec}s</b>`);
-    lines.push(`<blockquote>${watching.map((s) => `🎟 ${escapeHtml(s)}`).join("\n")}</blockquote>`);
-  }
-  if (searching.length) {
-    lines.push("<b>Searching for the link</b>");
-    lines.push(`<blockquote>${searching.map((s) => `🔎 ${escapeHtml(s)}`).join("\n")}</blockquote>`);
-  }
-  lines.push(`<i>Changes arrive at once. Status arrives every ${formatDuration(hourlyMin * 60000)}.</i>`);
-  return { text: lines.join("\n"), silent: true };
+  const { watching, searching, everySec } = ctx;
+  const count = (n, one, many) => `${n} ${n === 1 ? one : many}`;
+  const parts = [];
+  if (watching) parts.push(`🎟 Checking ${count(watching, "match", "matches")} every ${everySec}s`);
+  if (searching) parts.push(`🔎 Searching for ${count(searching, "link", "links")}`);
+  return { text: ["🚀 <b>Watcher started</b>", ...parts].join("\n"), silent: true };
 }
 
 function troubleMessage(ctx) {
   const { reason, since, retryMs, now } = ctx;
   return {
-    text: [
-      "⚠️ <b>DISTRICT IS NOT ANSWERING</b>",
-      "",
-      `<blockquote>${escapeHtml(reason)}\nNo good answer for ${formatDuration(now - since)}</blockquote>`,
-      `Sale changes may be missed until this clears. Next try in about ${formatDuration(retryMs)}.`,
-    ].join("\n"),
+    text: `⚠️ <b>District not answering for ${formatDuration(now - since)}</b>\n${escapeHtml(reason)}\nNext try in ${formatDuration(retryMs)}`,
     urgent: true,
   };
 }
 
 function recoveredMessage(ctx) {
-  return {
-    text: `✅ <b>DISTRICT IS ANSWERING AGAIN</b>\n\nNormal checks are back after a gap of ${formatDuration(ctx.gapMs)}.`,
-  };
+  return { text: `✅ <b>District is back</b> after ${formatDuration(ctx.gapMs)}` };
 }
 
 /* ------------------------------------------------------------------ */
@@ -464,9 +434,7 @@ function createTelegram({ token, chatId, apiBase, request, log, sleep, now, dryR
     }
     out.text = msg.text;
     out.parse_mode = "HTML";
-    out.link_preview_options = withLink && msg.preview
-      ? { url: msg.preview, prefer_large_media: true, show_above_text: true }
-      : { is_disabled: true };
+    out.link_preview_options = { is_disabled: true }; // keeps the message short
     if (withLink && msg.reply_markup) out.reply_markup = msg.reply_markup;
     return out;
   };
@@ -596,8 +564,8 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
       addEvent(known, cfg.saleTitles, label);
       continue;
     }
-    const { hot, cold } = buildCandidates(m, cfg.coldLimit);
-    searches.push({ m, label, hot, cold, hotAt: 0, coldAt: 0, turn: 0, probes: 0, rounds: 0, busy: false, swept: false, skip: new Set() });
+    const { prime, hot, cold } = buildCandidates(m, cfg.coldLimit);
+    searches.push({ m, label, prime, hot, cold, primeAt: 0, hotAt: 0, coldAt: 0, turn: 0, probes: 0, total: 0, busy: false, swept: false, skip: new Set() });
   }
 
   // Link search and sale checks share one pace, so the search can never crowd out a sale check.
@@ -614,6 +582,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
     searchFloorMs: 0,
     searchFloorAt: 0,
   };
+  const minute = { at: 0, checks: 0, links: 0 };
   let nextSearchAt = 0;
   let searchTurn = 0;
   let nextHourlyAt = 0;
@@ -679,11 +648,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
           linkFoundMessage({
             slug: e.slug,
             name: e.name,
-            venue: e.venue,
-            label: e.label,
             saleCount: open.length,
-            everySec: cfg.everySec,
-            now: now(),
           }),
         );
       }
@@ -713,7 +678,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
       if (sale.start <= t) known.reached = sale.start;
       changed();
     }
-    telegram.send(saleMessage(kind, { slug: e.slug, name: e.name, venue: e.venue, sale, previous, now: t, soonMs }));
+    telegram.send(saleMessage(kind, { slug: e.slug, name: e.name, sale, previous, now: t, soonMs }));
   }
 
   /** Runs on the clock, so it still fires if District is not answering at that moment. */
@@ -768,6 +733,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
     e.busy = true;
     const begun = now();
     e.checks++;
+    minute.checks++;
     try {
       const r = await call(e.slug);
       if (r.kind === "found") {
@@ -806,18 +772,18 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
     }
   }
 
-  const sweeping = (s) => s.hotAt < s.hot.length || s.coldAt < s.cold.length;
-
+  /** First sweep: likely links, then every other spelling. Then round and round, never stopping until found. */
   function nextGuess(s) {
-    // First sweep: every likely link, then every other spelling, back to back.
-    if (s.hotAt >= s.hot.length && s.coldAt < s.cold.length && !s.swept) return s.cold[s.coldAt++];
-    if (!sweeping(s)) s.swept = true;
-    // After that: three likely links, then one long shot, round and round.
-    if (s.swept) s.turn++;
-    if (s.swept && s.turn % 4 === 0 && s.cold.length) return s.cold[s.coldAt++ % s.cold.length];
-    const slug = s.hot[s.hotAt++ % s.hot.length];
-    if (s.hotAt % s.hot.length === 0) s.rounds++; // all likely links checked once more
-    return slug;
+    s.turn++;
+    if (s.hotAt >= s.hot.length && s.turn % 4 === 2) return s.prime[s.primeAt++ % s.prime.length];
+    if (s.hotAt < s.hot.length) return s.hot[s.hotAt++];
+    if (!s.swept) {
+      if (s.coldAt < s.cold.length) return s.cold[s.coldAt++];
+      s.swept = true;
+      log("info", `search ${s.label}: first full sweep done (${s.hot.length + s.cold.length} links), starting over`);
+    }
+    if (s.turn % 4 === 0 && s.cold.length) return s.cold[s.coldAt++ % s.cold.length];
+    return s.hot[s.hotAt++ % s.hot.length];
   }
 
   async function search(s) {
@@ -826,8 +792,11 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
       const slug = nextGuess(s);
       if (s.skip.has(slug)) return;
       s.probes++;
+      s.total++;
+      minute.links++;
+      const n = s.total;
       const r = await call(slug);
-      if (cfg.verbose) log("info", `search ${s.label}: ${slug} -> ${r.detail || r.kind}`);
+      if (cfg.logSearch) log("info", `🔎 ${s.label} #${n}: ${slug} -> ${r.kind === "missing" ? "not up" : r.detail}`);
       if (r.kind !== "found") return;
       if (!isWantedMatch(readEvent(r.data), s.m)) {
         log("info", `search ${s.label}: ${slug} is a different event, skipping it`);
@@ -874,7 +843,6 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
     for (const s of searches) {
       telegram.send(hourlySearchMessage(s));
       s.probes = 0;
-      s.rounds = 0;
     }
   }
 
@@ -897,6 +865,13 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
     if (t >= nextHourlyAt) {
       nextHourlyAt = t + cfg.hourlyMin * 60000;
       hourly();
+    }
+
+    if (t >= minute.at + 60000) {
+      if (minute.at) {
+        log("info", `last minute: ${minute.checks} sale checks on ${events.size} pages, ${minute.links} links tried, ${searches.length} still to find${net.failingSince ? `, problem: ${net.lastReason}` : ""}`);
+      }
+      Object.assign(minute, { at: t, checks: 0, links: 0 });
     }
 
     if (t < net.pausedUntil) return;
@@ -930,10 +905,9 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
       for (const e of events.values()) e.nextAt = startedAt + (i++ * cfg.everySec * 1000) / events.size;
       telegram.send(
         startedMessage({
-          watching: [...events.values()].map((e) => displayName(e.name, e.slug)),
-          searching: searches.map((s) => s.label),
+          watching: events.size,
+          searching: searches.length,
           everySec: cfg.everySec,
-          hourlyMin: cfg.hourlyMin,
         }),
       );
       timer = setInterval(() => {
@@ -1087,13 +1061,12 @@ function sampleMessages(now) {
   const base = {
     slug: "muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune",
     name: "Muthoot Fincorp Series 3rd T20I : India vs Sri Lanka | Pune",
-    venue: "Maharashtra Cricket Association Stadium, Gahunje",
     now,
   };
   const soon = { title: "Additional Sale", status: "coming_soon", start: now + 95 * 60000 };
   const close = { ...soon, start: now + 10 * 60000 };
   const live = { title: "Additional Sale", status: "live", start: now - 20000 };
-  const tag = (m) => ({ ...m, text: `🧪 <i>Sample, not a real alert</i>\n${m.text}` });
+  const tag = (m) => ({ ...m, text: `🧪 <i>Sample</i>\n${m.text}` });
   return [
     tag(saleMessage("coming_soon", { ...base, sale: { ...soon, start: null }, previous: null })),
     tag(saleMessage("time_set", { ...base, sale: soon, previous: { status: "coming_soon", start: null } })),
@@ -1103,11 +1076,7 @@ function sampleMessages(now) {
       linkFoundMessage({
         slug: "muthoot-fincorp-series-3rd-odi-india-vs-zimbabwe-mumbai",
         name: "Muthoot Fincorp Series 3rd ODI : India vs Zimbabwe | Mumbai",
-        venue: "Wankhede Stadium, Mumbai",
-        label: "3rd ODI · India vs Zimbabwe · Mumbai",
         saleCount: 1,
-        everySec: 10,
-        now,
       }),
     ),
     tag(hourlyEventMessage({ ...base, exists: true, sales: [soon], checks: 360, ok: 360, lastOkAt: now - 4000 })),
@@ -1139,7 +1108,7 @@ const DEFAULTS = {
   troubleAfterMs: 180000,
   coldLimit: 120,
   tickMs: 250,
-  verbose: false,
+  logSearch: true, // one log line for every link tried
 };
 
 module.exports = {
@@ -1151,6 +1120,7 @@ module.exports = {
   cleanSlug,
   slugify,
   eventUrl,
+  shortName,
   readSales,
   readEvent,
   normalizeStatus,
