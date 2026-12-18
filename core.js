@@ -87,6 +87,19 @@ function cleanSlug(input) {
     .replace(/-buy-tickets$/i, "");
 }
 
+/** Readable name for a page whose title is not known yet, so a slug never shows in a message. */
+function displayName(name, slug) {
+  if (name) return name;
+  return String(slug)
+    .split(/-+/)
+    .map((w) => {
+      if (/^(odi|t20i?)$/.test(w)) return w.toUpperCase();
+      if (w === "vs" || /^\d/.test(w)) return w;
+      return w.charAt(0).toUpperCase() + w.slice(1);
+    })
+    .join(" ");
+}
+
 const eventUrl = (slug) => `https://www.district.in/events/${slug}-buy-tickets`;
 
 /* ------------------------------------------------------------------ */
@@ -311,7 +324,7 @@ function saleMessage(kind, ctx) {
   const card = [`🎟 <b>${escapeHtml(sale.title)}</b>`, saleTimeLine(sale, now)];
   if (venue) card.push(`📍 ${escapeHtml(venue)}`);
 
-  const lines = [head, "", `<b>${escapeHtml(name || slug)}</b>`, `<blockquote>${card.join("\n")}</blockquote>`];
+  const lines = [head, "", `<b>${escapeHtml(displayName(name, slug))}</b>`, `<blockquote>${card.join("\n")}</blockquote>`];
   if (previous && previous.status !== sale.status) {
     const from = statusView(previous.status);
     const to = statusView(sale.status);
@@ -339,9 +352,8 @@ function linkFoundMessage(ctx) {
     text: [
       "🎯 <b>MATCH LINK FOUND</b>",
       "",
-      `<b>${escapeHtml(name || slug)}</b>`,
+      `<b>${escapeHtml(displayName(name, slug))}</b>`,
       `<blockquote>${card.join("\n")}</blockquote>`,
-      `<code>${escapeHtml(slug)}</code>`,
       `<i>Found at ${formatISTClock(now)}. Now checking it every ${everySec}s.</i>`,
     ].join("\n"),
     reply_markup: button("🔗  Open event page", eventUrl(slug)),
@@ -352,7 +364,7 @@ function linkFoundMessage(ctx) {
 
 function hourlyEventMessage(ctx) {
   const { slug, name, exists, sales, checks, ok, lastOkAt, now } = ctx;
-  const lines = ["🕐 <b>HOURLY STATUS</b>", "", `<b>${escapeHtml(name || slug)}</b>`];
+  const lines = ["🕐 <b>HOURLY STATUS</b>", "", `<b>${escapeHtml(displayName(name, slug))}</b>`];
   if (!exists) {
     lines.push("<blockquote>⚪️ Page is not up on District yet</blockquote>");
   } else if (!sales.length) {
@@ -431,7 +443,7 @@ function recoveredMessage(ctx) {
  * One message at a time, live alerts first, under Telegram's limit of
  * 20 messages a minute per group, with retries.
  */
-function createTelegram({ token, chatId, apiBase, request, log, sleep, now, dryRun }) {
+function createTelegram({ token, chatId, apiBase, request, log, sleep, now, dryRun, showLinks = DEFAULTS.showLinks }) {
   const queue = [];
   const sentAt = [];
   let working = false;
@@ -449,10 +461,10 @@ function createTelegram({ token, chatId, apiBase, request, log, sleep, now, dryR
     }
     out.text = msg.text;
     out.parse_mode = "HTML";
-    out.link_preview_options = msg.preview
+    out.link_preview_options = showLinks && msg.preview
       ? { url: msg.preview, prefer_large_media: true, show_above_text: true }
       : { is_disabled: true };
-    if (msg.reply_markup) out.reply_markup = msg.reply_markup;
+    if (showLinks && msg.reply_markup) out.reply_markup = msg.reply_markup;
     return out;
   };
 
@@ -819,6 +831,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
         s.skip.add(slug);
         return;
       }
+      log("info", `search ${s.label}: FOUND ${eventUrl(slug)}`); // the log is private, the chat is not
       searches.splice(searches.indexOf(s), 1);
       old.found[s.label] = slug;
       const e = addEvent(slug, cfg.saleTitles, s.label);
@@ -914,7 +927,7 @@ function createWatcher({ config: cfg, probe, telegram, log, now, saved, onChange
       for (const e of events.values()) e.nextAt = startedAt + (i++ * cfg.everySec * 1000) / events.size;
       telegram.send(
         startedMessage({
-          watching: [...events.values()].map((e) => e.name || e.slug),
+          watching: [...events.values()].map((e) => displayName(e.name, e.slug)),
           searching: searches.map((s) => s.label),
           everySec: cfg.everySec,
           hourlyMin: cfg.hourlyMin,
@@ -1099,10 +1112,16 @@ function sampleMessages(now) {
 }
 
 const DEFAULTS = {
-  watchSlugs: ["muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune","muthoot-fincorp-series-1st-odi--india-vs-zimbabwe--kolkata","muthoot-fincorp-series-2nd-t20i--india-vs-sri-lanka--cuttack"],
+  // Pages checked every 10 seconds. A WATCH_SLUGS variable in Railway replaces this list.
+  watchSlugs: [
+    "muthoot-fincorp-series-3rd-t20i-india-vs-sri-lanka-pune",
+    "muthoot-fincorp-series-1st-odi--india-vs-zimbabwe--kolkata",
+    "muthoot-fincorp-series-2nd-t20i--india-vs-sri-lanka--cuttack",
+  ],
+  showLinks: false, // true adds the "Book now" / "Open event page" buttons and page previews
   findMatches: [
-    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "2nd", format: "ODI", venue: "Hyderabad" },
-    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "3rd", format: "ODI", venue: "Mumbai" },
+    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "2nd", format: "ODI", venue: "Hyderabad/Uppal" },
+    { series: "Muthoot Fincorp Series", teamA: "India", teamB: "Zimbabwe", match: "3rd", format: "ODI", venue: "Mumbai/Wankhede" },
   ],
   saleTitles: ["*"], // every sale title; or for example ["Additional Sale", "General Sale"]
   ignoreStatuses: ["sold_out", "ended", "expired", "closed", "completed", "past", "over"],
